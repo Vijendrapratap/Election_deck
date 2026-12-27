@@ -1,0 +1,362 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  MINISTER
+  BLOCK_HEAD
+}
+
+enum OtpChannel {
+  EMAIL
+  PHONE
+}
+
+enum Sentiment {
+  POSITIVE
+  LEANING_POSITIVE
+  NEUTRAL
+  MIXED
+  NEGATIVE
+}
+
+enum CasteLeaning {
+  FAVORABLE
+  SWING
+  NEUTRAL
+  UNFAVORABLE
+}
+
+enum IssueSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum IssueStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+}
+
+enum BoothSensitivity {
+  NORMAL
+  SENSITIVE
+  KEY
+}
+
+enum BoothHeadStatus {
+  ASSIGNED
+  VACANT
+  INACTIVE
+}
+
+// Multi-party tenant: Admin (us) manages multiple political parties / clients
+model Party {
+  id           String   @id @default(cuid())
+  name         String
+  shortName    String
+  slogan       String   @default("Constituency Report")
+  accentPreset String   @default("saffron")
+  accentHex    String   @default("#B45309")
+  logoUrl      String?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  districts District[]
+  users     User[]
+}
+
+model AppSetting {
+  id             String   @id @default("default")
+  partyName      String   @default("ElectionDeck")
+  partyShortName String   @default("ED")
+  slogan         String   @default("Multi-Party Field Platform")
+  accentPreset   String   @default("saffron")
+  accentHex      String   @default("#B45309")
+  logoUrl        String?
+  updatedAt      DateTime @updatedAt
+}
+
+model User {
+  id          String    @id @default(cuid())
+  partyId     String?
+  fullName    String
+  email       String?   @unique
+  phone       String?   @unique
+  role        Role
+  isVerified  Boolean   @default(false)
+  isActive    Boolean   @default(true)
+  lastLoginAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  party                 Party?                        @relation(fields: [partyId], references: [id], onDelete: SetNull)
+  sessions              Session[]
+  vidhanSabhaScopes     UserVidhanSabhaAssignment[]
+  gramPanchayatScopes   UserGramPanchayatAssignment[]
+  updatedGramPanchayats GramPanchayat[]               @relation("GpLastUpdatedBy")
+  reportedIssues        GroundIssue[]                 @relation("IssueReportedBy")
+  sentimentSnapshots    GpSentimentSnapshot[]         @relation("SnapshotRecordedBy")
+  auditLogs             AuditLog[]
+  sheetImports          SheetImport[]
+
+  @@index([role, isActive])
+  @@index([partyId])
+}
+
+model OtpChallenge {
+  id         String     @id @default(cuid())
+  identifier String
+  channel    OtpChannel
+  codeHash   String
+  attempts   Int        @default(0)
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime   @default(now())
+
+  @@index([identifier, createdAt])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  expiresAt DateTime
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+// Verified hierarchy: Party -> District -> Vidhan Sabha -> Block -> Gram Panchayat -> Booth
+model District {
+  id        String   @id @default(cuid())
+  partyId   String
+  name      String
+  state     String
+  code      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  party         Party         @relation(fields: [partyId], references: [id], onDelete: Cascade)
+  vidhanSabhas  VidhanSabha[]
+
+  @@unique([partyId, code])
+  @@index([partyId])
+}
+
+model VidhanSabha {
+  id          String   @id @default(cuid())
+  districtId  String
+  code        String   @unique
+  name        String
+  district    String
+  state       String
+  totalVoters Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  districtRef         District                    @relation(fields: [districtId], references: [id], onDelete: Cascade)
+  blocks              Block[]
+  ministerAssignments UserVidhanSabhaAssignment[]
+
+  @@index([districtId])
+}
+
+model Block {
+  id            String   @id @default(cuid())
+  vidhanSabhaId String
+  code          String
+  name          String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  vidhanSabha    VidhanSabha     @relation(fields: [vidhanSabhaId], references: [id], onDelete: Cascade)
+  gramPanchayats GramPanchayat[]
+
+  @@unique([vidhanSabhaId, code])
+  @@index([vidhanSabhaId])
+}
+
+model GramPanchayat {
+  id                String    @id @default(cuid())
+  blockId           String
+  code              String
+  name              String
+  population        Int       @default(0)
+  estimatedVoters   Int       @default(0)
+  rapportScore      Int       @default(3)
+  rapportNotes      String    @default("")
+  candidateProblems String    @default("")
+  publicOpinions    String    @default("")
+  rawFieldDoc       String    @default("")
+  aiSummary         String    @default("")
+  otherLeadersJson  String    @default("[]")
+  aiGapsJson        String    @default("[]")
+  sentiment         Sentiment @default(NEUTRAL)
+  sentimentScore    Int       @default(50)
+  lastFieldVisitAt  DateTime?
+  lastUpdatedAt     DateTime  @updatedAt
+  lastUpdatedById   String?
+  createdAt         DateTime  @default(now())
+
+  block                Block                         @relation(fields: [blockId], references: [id], onDelete: Cascade)
+  lastUpdatedBy        User?                         @relation("GpLastUpdatedBy", fields: [lastUpdatedById], references: [id], onDelete: SetNull)
+  booths               Booth[]
+  casteEntries         CasteEntry[]
+  issues               GroundIssue[]
+  sentimentSnapshots   GpSentimentSnapshot[]
+  blockHeadAssignments UserGramPanchayatAssignment[]
+
+  @@unique([blockId, code])
+  @@index([blockId])
+  @@index([sentiment])
+}
+
+model Booth {
+  id              String           @id @default(cuid())
+  gramPanchayatId String
+  boothNumber     Int
+  boothName       String
+  totalVoters     Int              @default(0)
+  sensitivity     BoothSensitivity @default(NORMAL)
+
+  // Strictly redacted at the server query layer for MINISTER / VIDHAYAK role
+  headFullName   String?
+  headPhone      String?
+  headEmail      String?
+  headStatus     BoothHeadStatus @default(VACANT)
+  headNotes      String?
+  headAssignedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  gramPanchayat GramPanchayat @relation(fields: [gramPanchayatId], references: [id], onDelete: Cascade)
+
+  @@unique([gramPanchayatId, boothNumber])
+  @@index([gramPanchayatId, headStatus])
+}
+
+model CasteEntry {
+  id                String       @id @default(cuid())
+  gramPanchayatId   String
+  communityName     String
+  estimatedSharePct Float
+  leaning           CasteLeaning @default(NEUTRAL)
+  notes             String       @default("")
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  gramPanchayat GramPanchayat @relation(fields: [gramPanchayatId], references: [id], onDelete: Cascade)
+
+  @@index([gramPanchayatId])
+}
+
+model GroundIssue {
+  id              String        @id @default(cuid())
+  gramPanchayatId String
+  category        String
+  title           String
+  description     String        @default("")
+  photoUrl        String?
+  severity        IssueSeverity @default(MEDIUM)
+  status          IssueStatus   @default(OPEN)
+  reportedById    String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  gramPanchayat GramPanchayat @relation(fields: [gramPanchayatId], references: [id], onDelete: Cascade)
+  reportedBy    User?         @relation("IssueReportedBy", fields: [reportedById], references: [id], onDelete: SetNull)
+
+  @@index([gramPanchayatId, status])
+  @@index([severity, status])
+}
+
+model GpSentimentSnapshot {
+  id              String    @id @default(cuid())
+  gramPanchayatId String
+  sentiment       Sentiment
+  sentimentScore  Int
+  rapportScore    Int
+  summaryNote     String    @default("")
+  recordedById    String?
+  recordedAt      DateTime  @default(now())
+
+  gramPanchayat GramPanchayat @relation(fields: [gramPanchayatId], references: [id], onDelete: Cascade)
+  recordedBy    User?         @relation("SnapshotRecordedBy", fields: [recordedById], references: [id], onDelete: SetNull)
+
+  @@index([gramPanchayatId, recordedAt])
+}
+
+model SheetImport {
+  id            String   @id @default(cuid())
+  uploadedById  String?
+  fileName      String
+  rowsParsed    Int      @default(0)
+  gpsUpdated    Int      @default(0)
+  issuesAdded   Int      @default(0)
+  castesUpdated Int      @default(0)
+  boothsUpdated Int      @default(0)
+  summary       String
+  createdAt     DateTime @default(now())
+
+  uploadedBy User? @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+}
+
+model UserVidhanSabhaAssignment {
+  id            String   @id @default(cuid())
+  userId        String
+  vidhanSabhaId String
+  createdAt     DateTime @default(now())
+
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  vidhanSabha VidhanSabha @relation(fields: [vidhanSabhaId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, vidhanSabhaId])
+  @@index([vidhanSabhaId])
+}
+
+model UserGramPanchayatAssignment {
+  id              String   @id @default(cuid())
+  userId          String
+  gramPanchayatId String
+  createdAt       DateTime @default(now())
+
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  gramPanchayat GramPanchayat @relation(fields: [gramPanchayatId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, gramPanchayatId])
+  @@index([gramPanchayatId])
+}
+
+model AuditLog {
+  id              String   @id @default(cuid())
+  actorId         String?
+  actorRole       String
+  action          String
+  entityType      String
+  entityId        String
+  gramPanchayatId String?
+  summary         String
+  createdAt       DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([gramPanchayatId])
+  @@index([actorId])
+}
